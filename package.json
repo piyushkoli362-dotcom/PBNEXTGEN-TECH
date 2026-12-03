@@ -1,0 +1,1 @@
+{"name":"pb-edit-suite","version":"1.0.0","private":true,"scripts":{"build":"node scripts/build-worker.mjs","dev":"node scripts/build-worker.mjs && node test/preview.mjs","test":"node scripts/build-worker.mjs && node --test test/*.test.mjs"}}
