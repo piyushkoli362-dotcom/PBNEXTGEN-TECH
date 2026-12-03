@@ -14,8 +14,15 @@
   let entries=[], tiles=[], selected=0, zooming=false, ready=true, paused=false, visible=false, flat=false, request=0, last=0;
   let yaw=12,pitch=-8,wantYaw=12,wantPitch=-8,scale=1,wantScale=1, presentYaw=12,presentPitch=-8, mx=0,my=0;
   let pointer=null,settle=0,blockClick=0,prior=null,previousFocus=null,openTimer=0;
+  let seedSignature='',deferredCatalog=null;
   function seed(rows){
-    const records=rows.filter(p=>p.kind!=='in-house'&&p.sphere!==false).slice(0,36).map((p,i)=>({title:p.title,category:(p.kind==='concept'?'Concept project · ':'')+p.category,body:p.description,image:p.cover||placeholder(p.title,i),record:p}));
+    const available=rows.filter(p=>p.sphere!==false&&pbCatalog.has(p,'sphere'));
+    const sig=JSON.stringify(available.map(p=>[p.id,p.updatedAt]));
+    if(sig===seedSignature)return;
+    if(dialog.open||zooming){deferredCatalog=rows;if(entries[selected]?.record&&!available.some(p=>p.id===entries[selected].record.id)){if(dialog.open)dialog.close();else restore()}return}
+    const key=entries[selected]?.record?.id||entries[selected]?.title;
+    seedSignature=sig;tiles.forEach(pbVideos.remove);globe.querySelectorAll('.u-tile').forEach(x=>x.remove());tiles=[];
+    const records=available.slice(0,36).map((p,i)=>({title:p.title,category:(p.kind==='concept'?'Concept project · ':'')+p.category,body:p.description,image:p.cover||placeholder(p.title,i),record:p}));
     const studies=concepts.map(p=>({title:p.title,category:p.type,body:p.body,image:p.image,concept:p}));
     const originals=[...records,...(records.length<24?studies:[])];
     if(!originals.length)return;
@@ -37,18 +44,18 @@
       tile.style.setProperty('--size',(i%4===0?1.1:i%4===2?.9:1));tile.style.setProperty('--ratio',i%8===2?.88:i%5===0?1.78:1.52);
       const img=new Image();img.alt='';img.draggable=false;img.decoding='async';img.loading=i<12?'eager':'lazy';img.src=p.image;
       img.onerror=()=>{img.onerror=null;img.src=placeholder(p.title,i)};
-      const label=document.createElement('span');label.textContent=p.title+(p.study?' / Study':'');tile.append(img,label);globe.append(tile);
+      const label=document.createElement('span');label.textContent=p.title+(p.study?' / Study':'');tile.append(img,label);globe.append(tile);pbVideos.add(tile,p.record,0);
       tile.addEventListener('click',()=>{if(performance.now()>blockClick)open(i,tile)});
       tile.addEventListener('focus',()=>{if(!zooming&&!dialog.open&&performance.now()>blockClick)setSelected(i,true)});
       tiles.push(tile);
     }
     globe.parentElement.classList.add('is-ready');
-    mode();setSelected(0,false);size();wake();
+    mode();setSelected(Math.max(0,entries.findIndex(p=>(p.record?.id||p.title)===key)),false);size();wake();
   }
   function mode(){
     flat=preference.matches||!is3D;space.classList.toggle('u-flat',flat);
     byId('uPause').hidden=flat;byId('uReset').hidden=flat;
-    tiles.forEach(b=>b.tabIndex=0);if(flat){scale=wantScale=1;globe.style.transform='';}
+    tiles.forEach(b=>{b.tabIndex=0;pbVideos.rank(b,flat?3:0)});if(flat){scale=wantScale=1;globe.style.transform='';}
     wake();
   }
   function size(){
@@ -78,6 +85,12 @@
     yaw+=(wantYaw-yaw)*k;pitch+=(wantPitch-pitch)*k;scale+=(wantScale-scale)*k;
     presentYaw=yaw+(!zooming?mx*4:0);presentPitch=pitch+(!zooming?my*3:0);
     globe.style.transform='scale('+scale.toFixed(3)+') rotateX('+presentPitch.toFixed(2)+'deg) rotateY('+presentYaw.toFixed(2)+'deg)';
+    const rad=Math.PI/180,cos=Math.cos(presentPitch*rad),sin=Math.sin(presentPitch*rad);
+    entries.forEach((p,i)=>{
+      const lat=p.lat*rad;
+      const depth=Math.cos(lat)*Math.cos((p.lon+presentYaw)*rad)*cos-Math.sin(lat)*sin;
+      pbVideos.rank(tiles[i],visible&&!zooming&&depth>.42?2+depth*2+(i===selected?.45:0):0);
+    });
     space.style.setProperty('--ux',mx*17+'px');space.style.setProperty('--uy',my*12+'px');space.style.setProperty('--ur',mx*5+'deg');
     if(!paused&&!pointer&&!zooming&&!dialog.open)wake();
     else if(Math.abs(wantYaw-yaw)+Math.abs(wantPitch-pitch)+Math.abs(wantScale-scale)>.01)wake();
@@ -87,6 +100,7 @@
     tiles.forEach(b=>b.classList.remove('u-chosen')); if(prior){wantYaw=prior.yaw;wantPitch=prior.pitch;}
     settle=performance.now()+3200;
     const focus=previousFocus;prior=previousFocus=null;if(focus?.isConnected){blockClick=performance.now()+100;focus.focus({preventScroll:true})}
+    if(deferredCatalog){const data=deferredCatalog;deferredCatalog=null;seed(data)}
     wake();
   }
   function fill(){
@@ -96,8 +110,8 @@
     byId('uPreviewDetails').textContent=fields.join(' · ');
     const link=byId('uPreviewLink');link.hidden=!r?.external;if(r?.external)link.href=r.external;else link.removeAttribute('href');
     media.replaceChildren();
-    if(r?.video){const v=document.createElement('video');v.controls=true;v.playsInline=true;v.preload='metadata';v.src=r.video;if(r.cover)v.poster=r.cover;media.append(v)}
-    else if(r?.embed){const f=document.createElement('iframe');f.src=r.embed;f.title=p.title+' video';f.allow='encrypted-media; picture-in-picture; fullscreen';f.allowFullscreen=true;f.referrerPolicy='strict-origin-when-cross-origin';media.append(f)}
+    if(r?.video&&pbCatalog.has(r,'showcase')){const v=document.createElement('video');v.controls=true;v.loop=r.loop;v.playsInline=true;v.preload='metadata';v.src=r.video;if(r.cover)v.poster=r.cover;media.append(v)}
+    else if(r?.embed&&pbCatalog.has(r,'showcase')){const f=document.createElement('iframe');f.src=r.embed;f.title=p.title+' video';f.allow='encrypted-media; picture-in-picture; fullscreen';f.allowFullscreen=true;f.referrerPolicy='strict-origin-when-cross-origin';media.append(f)}
     else{const img=new Image();img.src=p.image;img.alt=p.title+' preview';media.append(img)}
     if(r?.image){const extra=new Image();extra.src=r.image;extra.alt=p.title+' additional project image';extra.loading='lazy';media.append(extra)}
   }
@@ -162,5 +176,5 @@
   else visible=true;
   const catalog=window.portfolioProjects||Promise.resolve([]);
   catalog.then(rows=>{if(ready){ready=false;seed(rows)}}).catch(()=>{if(ready){ready=false;seed([])}});
-  setTimeout(()=>{if(ready){ready=false;seed([])}},6500);
+  pbCatalog.subscribe(rows=>{ready=false;seed(rows)});
 })();
